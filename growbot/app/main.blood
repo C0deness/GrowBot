@@ -1,0 +1,814 @@
+namespace app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let code: u8 = try {
+            provide { sql.sqlite.Open("growbot.db", .{}) } {
+                db.init_and_seed()?
+                provide { AppService(move "http://127.0.0.1:3000") } {
+                    std.sys.Stdio.write_out("GrowBot en http://127.0.0.1:3000\n")?
+                    try {
+                        http.serve(3000)?
+                        0u8
+                    } catch {
+                        std.sys.IoError { .. } => {
+                            std.sys.Stdio.eprintln("error: failed to serve HTTP")
+                            1u8
+                        }
+                        _ => {
+                            std.sys.Stdio.eprintln("error: invalid HTTP routes")
+                            1u8
+                        }
+                    }
+                }
+            }
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("error: failed to open DB or serve HTTP")
+                1u8
+            }
+            sql.Error.Connection => {
+                std.sys.Stdio.eprintln("error: database connection error")
+                1u8
+            }
+            sql.Error.Syntax { .. } => {
+                std.sys.Stdio.eprintln("error: database syntax error")
+                1u8
+            }
+            sql.Error.Constraint => {
+                std.sys.Stdio.eprintln("error: database constraint violation")
+                1u8
+            }
+            sql.Error.Decode => {
+                std.sys.Stdio.eprintln("error: database decode error")
+                1u8
+            }
+            sql.Error.Usage => {
+                std.sys.Stdio.eprintln("error: database usage error")
+                1u8
+            }
+            sql.Error.Internal => {
+                std.sys.Stdio.eprintln("error: database internal error")
+                1u8
+            }
+            sql.Error.Transaction => {
+                std.sys.Stdio.eprintln("error: database transaction error")
+                1u8
+            }
+            sql.Error.NotFound => {
+                std.sys.Stdio.eprintln("error: database not found")
+                1u8
+            }
+            _ => {
+                std.sys.Stdio.eprintln("error: startup failed")
+                1u8
+            }
+        }
+        code
+    }
+}
+
+pub layer AppService(move origin: str): http.App needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let rts: Vec<http.Endpoint> = [
+            http.get_route("/"),
+            http.get_route("/productos"),
+            http.get_route("/productos/nuevo"),
+            http.get_route("/productos/{id}"),
+            http.post_route("/productos"),
+            http.post_route("/productos/{id}"),
+            http.post_route("/productos/{id}/eliminar"),
+            http.post_route("/productos/{id}/movimiento"),
+            http.get_route("/importar"),
+            http.post_route("/importar"),
+            http.get_route("/categorias"),
+            http.post_route("/categorias"),
+            http.get_route("/movimientos"),
+            http.get_route("/api/productos"),
+            http.get_route("/api/categorias"),
+            http.get_route("/api/movimientos"),
+            http.get_route("/static/*path"),
+            http.get_route("/productos/{id}/editar"),
+        ]
+        for i in 0..rts.len() {
+            b.add_endpoint(rts[i], i.to_u32())?
+        }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            return res
+        }
+        dispatch(origin, req)
+    }
+}
+
+fn dispatch(origin: str, req: http.Request) -> http.Response
+    needs { sql.Db, std.sys.Fs, std.sys.Clock }
+{
+    if http.unmatched_response(req) is .Some(res) {
+        return res
+    }
+    match req.route_id() {
+        0u32 => page_inicio(origin),
+        1u32 => page_productos(origin, req),
+        2u32 => page_producto_form(origin, .None, ""),
+        3u32 => page_producto_detalle(origin, req),
+        4u32 => handle_crear_producto(origin, req),
+        5u32 => handle_actualizar_producto(origin, req),
+        6u32 => handle_eliminar_producto(origin, req),
+        7u32 => handle_movimiento(origin, req),
+        8u32 => page_importar(origin, ""),
+        9u32 => handle_importar(origin, req),
+        10u32 => page_categorias(origin, ""),
+        11u32 => handle_crear_categoria(origin, req),
+        12u32 => page_movimientos(origin),
+        13u32 => api_productos(req),
+        14u32 => api_categorias(),
+        15u32 => api_movimientos(req),
+        16u32 => {
+            let raw: str = std.bytes.to_str(req.path()) ?? ""
+            let path: str = if raw.starts_with("/static/") { raw[8..].clone() } else { raw.clone() }
+            http.serve_file(std.path.OsPath.from_str("web/static"), path, req, http.FileOptions {})
+        },
+        17u32 => page_producto_editar(origin, req),
+        _ => http.Response.error_json(404, "not_found", "ruta no encontrada"),
+    }
+}
+
+fn page_inicio(origin: str) -> http.Response {
+    let stats: html.Html = html.Buffer.with_capacity(2048).finish()
+    let b = html.Buffer.with_capacity(4096)
+    b.raw_trusted(r#"<div class="space-y-6"><div><h1 class="text-3xl font-bold tracking-tight">GrowBot</h1><p class="text-muted-foreground">Gestión de catálogo y stock para cultivadores.</p></div><div class="grid gap-4 md:grid-cols-3">"#)
+    let cards: [(str, str)] = [
+        ("Productos", "/productos"),
+        ("Nuevo producto", "/productos/nuevo"),
+        ("Importar CSV", "/importar"),
+    ]
+    for c in cards {
+        b.raw_trusted(r#"<a"#)
+        b.attr("href", c.1)
+        b.raw_trusted(r#" class="block rounded-lg border bg-card p-6 shadow-sm hover:bg-accent"><div class="text-lg font-semibold">"#)
+        b.text(c.0)
+        b.raw_trusted(r#"</div></a>"#)
+    }
+    b.raw_trusted(r#"</div></div>"#)
+    http.Response.html(200, web.layout("GrowBot", "inicio", b.finish()))
+}
+
+fn page_productos(origin: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let q: str = ""
+    let categoria: str = ""
+    let estado: str = ""
+    let raw_q: str = std.bytes.to_str(req.query()) ?? ""
+    let pairs: Vec<(str, str)> = http.parse_query_pairs(raw_q) ?? []
+    for p in pairs {
+        if p.0 == "q" { q = p.1.clone() }
+        else if p.0 == "categoria" { categoria = p.1.clone() }
+        else if p.0 == "estado" { estado = p.1.clone() }
+    }
+    let productos: Vec<core.Producto> = db.listar_productos(q, categoria, estado) catch {
+        _ => [],
+    }
+    let categorias: Vec<core.Categoria> = db.listar_categorias() catch {
+        _ => [],
+    }
+    let rows: Vec<html.Html> = []
+    for p in productos {
+        let estado_str: str = core.estado_stock(p)
+        let badge: html.Html = web.badge_estado(estado_str)
+        let td1: html.Html = {
+            let b = html.Buffer.with_capacity(256)
+            b.raw_trusted(r#"<div><div class="font-medium">"#)
+            b.text(p.nombre.clone())
+            b.raw_trusted(r#"</div><div class="text-sm text-muted-foreground">"#)
+            b.text(p.sku.clone())
+            b.raw_trusted(r#"</div></div>"#)
+            b.finish()
+        }
+        let td2: html.Html = {
+            let b = html.Buffer.with_capacity(128)
+            b.text(p.categoria.clone())
+            b.finish()
+        }
+        let td3: html.Html = {
+            let b = html.Buffer.with_capacity(128)
+            b.text("${p.stock} ${p.unidad}")
+            b.finish()
+        }
+        let td4: html.Html = {
+            let b = html.Buffer.with_capacity(128)
+            b.text("${p.precio_venta}")
+            b.finish()
+        }
+        let td5: html.Html = badge
+        let td6: html.Html = {
+            let b = html.Buffer.with_capacity(256)
+            b.raw_trusted(r#"<div class="flex gap-2"><a href="/productos/"#)
+            b.i64(p.id)
+            b.raw_trusted(r#"" class="text-sm text-primary hover:underline">Ver</a><a href="/productos/"#)
+            b.i64(p.id)
+            b.raw_trusted(r#"/editar" class="text-sm text-primary hover:underline">Editar</a></div>"#)
+            b.finish()
+        }
+        let row = html.Buffer.with_capacity(1024)
+        row.html(web.td(td1))
+        row.html(web.td(td2))
+        row.html(web.td(td3))
+        row.html(web.td(td4))
+        row.html(web.td(td5))
+        row.html(web.td(td6))
+        rows.push(row.finish())
+    }
+    let headers: [str] = ["Producto", "Categoría", "Stock", "Precio", "Estado", "Acciones"]
+    let tabla: html.Html = web.table(headers, rows)
+    let filtros = html.Buffer.with_capacity(2048)
+    filtros.raw_trusted(r#"<form method="get" action="/productos" class="flex gap-2 mb-4"><input type="text" name="q" placeholder="Buscar...""#)
+    filtros.attr("value", q)
+    filtros.raw_trusted(r#" class="flex h-10 w-full max-w-xs rounded-md border border-input bg-background px-3 py-2 text-sm"/><select name="categoria" class="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm"><option value="">Todas</option>"#)
+    for c in categorias {
+        filtros.raw_trusted(r#"<option"#)
+        filtros.attr("value", c.nombre.clone())
+        if c.nombre == categoria { filtros.raw_trusted(r#" selected"#) }
+        filtros.raw_trusted(r#">"#)
+        filtros.text(c.nombre.clone())
+        filtros.raw_trusted(r#"</option>"#)
+    }
+    filtros.raw_trusted(r#"</select><select name="estado" class="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm"><option value="">Todos</option><option value="ok""#)
+    if estado == "ok" { filtros.raw_trusted(r#" selected"#) }
+    filtros.raw_trusted(r#">OK</option><option value="bajo""#)
+    if estado == "bajo" { filtros.raw_trusted(r#" selected"#) }
+    filtros.raw_trusted(r#">Bajo</option><option value="agotado""#)
+    if estado == "agotado" { filtros.raw_trusted(r#" selected"#) }
+    filtros.raw_trusted(r#">Agotado</option><option value="inactivo""#)
+    if estado == "inactivo" { filtros.raw_trusted(r#" selected"#) }
+    filtros.raw_trusted(r#">Inactivo</option></select><button type="submit" class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">Filtrar</button></form>"#)
+    let content = html.Buffer.with_capacity(4096)
+    content.html(filtros.finish())
+    content.html(tabla)
+    content.raw_trusted(r#"<div class="mt-4"><a href="/productos/nuevo" class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">Nuevo producto</a></div>"#)
+    let card_inner: html.Html = content.finish()
+    let card: html.Html = web.card(card_inner)
+    let header: html.Html = web.card_header("Productos", "Catálogo de productos y stock")
+    let page = html.Buffer.with_capacity(4096)
+    page.html(header)
+    page.html(web.card_content(card))
+    http.Response.html(200, web.layout("Productos - GrowBot", "productos", page.finish()))
+}
+
+fn page_producto_form(origin: str, producto: Option<core.Producto>, accion: str) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let (id, sku, nombre, categoria, precio_compra, precio_venta, stock, stock_minimo, unidad, activo) = match producto {
+        .Some(p) => (p.id, p.sku.clone(), p.nombre.clone(), p.categoria.clone(), std.text.show(p.precio_compra), std.text.show(p.precio_venta), std.text.show(p.stock), std.text.show(p.stock_minimo), p.unidad.clone(), if p.activo { "true" } else { "false" }),
+        .None => (0i64, "", "", "", "0", "0", "0", "0", "u", "true"),
+    }
+    let categorias: Vec<core.Categoria> = db.listar_categorias() catch {
+        _ => [],
+    }
+    let opciones: Vec<(str, str)> = []
+    for c in categorias {
+        opciones.push((c.nombre.clone(), c.nombre.clone()))
+    }
+    let form = html.Buffer.with_capacity(4096)
+    form.raw_trusted(r#"<form method="post""#)
+    if accion != "" {
+        form.attr("action", accion)
+    } else {
+        form.attr("action", if id == 0i64 { "/productos" } else { "/productos/${id}" })
+    }
+    form.raw_trusted(r#" class="space-y-4">"#)
+    form.html(web.input("sku", "SKU", sku, "text", "Ej: SEM-001"))
+    form.html(web.input("nombre", "Nombre", nombre, "text", "Nombre del producto"))
+    form.html(web.select("categoria", "Categoría", opciones, categoria))
+    form.html(web.input("precio_compra", "Precio compra", precio_compra, "number", "0.00"))
+    form.html(web.input("precio_venta", "Precio venta", precio_venta, "number", "0.00"))
+    form.html(web.input("stock", "Stock", stock, "number", "0"))
+    form.html(web.input("stock_minimo", "Stock mínimo", stock_minimo, "number", "0"))
+    form.html(web.input("unidad", "Unidad", unidad, "text", "u"))
+    form.raw_trusted(r#"<div class="flex items-center space-x-2"><input type="checkbox" id="activo" name="activo" value="true""#)
+    if activo == "true" { form.raw_trusted(r#" checked"#) }
+    form.raw_trusted(r#" class="h-4 w-4 rounded border-gray-300"/><label for="activo" class="text-sm font-medium">Activo</label></div>"#)
+    form.raw_trusted(r#"<div class="flex gap-2"><button type="submit" class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">Guardar</button><a href="/productos" class="inline-flex items-center justify-center rounded-md text-sm font-medium border border-input bg-background hover:bg-accent h-10 px-4 py-2">Cancelar</a></div></form>"#)
+    let titulo: str = if id == 0i64 { "Nuevo producto" } else { "Editar producto" }
+    let header: html.Html = web.card_header(titulo, "")
+    let card: html.Html = web.card(web.card_content(form.finish()))
+    let page = html.Buffer.with_capacity(2048)
+    page.html(header)
+    page.html(card)
+    http.Response.html(200, web.layout("${titulo} - GrowBot", "nuevo", page.finish()))
+}
+
+fn page_producto_editar(origin: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let id: i64 = parse_id(req) catch {
+        _ => return http.Response.error_json(400, "bad_request", "id inválido"),
+    }
+    let .Some(p) = db.obtener_producto(id) catch {
+        _ => return http.Response.error_json(500, "error", "error de base de datos"),
+    } else {
+        return http.Response.error_json(404, "not_found", "producto no encontrado")
+    }
+    page_producto_form(origin, .Some(p), "/productos/${id}")
+}
+
+fn page_producto_detalle(origin: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let id: i64 = parse_id(req) catch {
+        _ => return http.Response.error_json(400, "bad_request", "id inválido"),
+    }
+    let .Some(p) = db.obtener_producto(id) catch {
+        _ => return http.Response.error_json(500, "error", "error de base de datos"),
+    } else {
+        return http.Response.error_json(404, "not_found", "producto no encontrado")
+    }
+    let estado: str = core.estado_stock(p)
+    let movimientos: Vec<core.MovimientoStock> = db.listar_movimientos(p.id, 20) catch {
+        _ => [],
+    }
+    let content = html.Buffer.with_capacity(4096)
+    content.raw_trusted(r#"<div class="space-y-6"><div class="flex items-center justify-between"><div><h1 class="text-2xl font-bold">"#)
+    content.text(p.nombre.clone())
+    content.raw_trusted(r#"</h1><p class="text-muted-foreground">"#)
+    content.text(p.sku.clone())
+    content.raw_trusted(r#"</p></div><div class="flex gap-2"><a href="/productos/"#)
+    content.i64(p.id)
+    content.raw_trusted(r#"/editar" class="inline-flex items-center justify-center rounded-md text-sm font-medium border border-input bg-background hover:bg-accent h-10 px-4 py-2">Editar</a><form method="post" action="/productos/"#)
+    content.i64(p.id)
+    content.raw_trusted(r#"/eliminar" onsubmit="return confirm('¿Eliminar producto?')"><button type="submit" class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-destructive text-destructive-foreground hover:bg-destructive/90 h-10 px-4 py-2">Eliminar</button></form>"#)
+    content.html(web.badge_estado(estado))
+    content.raw_trusted(r#"</div></div><div class="grid gap-4 md:grid-cols-2"><div class="rounded-lg border bg-card p-4"><h2 class="font-semibold mb-2">Información</h2><dl class="space-y-1 text-sm"><div class="flex justify-between"><dt class="text-muted-foreground">Categoría</dt><dd>"#)
+    content.text(p.categoria.clone())
+    content.raw_trusted(r#"</dd></div><div class="flex justify-between"><dt class="text-muted-foreground">Precio compra</dt><dd>"#)
+    content.text(std.text.show(p.precio_compra))
+    content.raw_trusted(r#"</dd></div><div class="flex justify-between"><dt class="text-muted-foreground">Precio venta</dt><dd>"#)
+    content.text(std.text.show(p.precio_venta))
+    content.raw_trusted(r#"</dd></div><div class="flex justify-between"><dt class="text-muted-foreground">Stock</dt><dd>"#)
+    content.text("${p.stock} ${p.unidad}")
+    content.raw_trusted(r#"</dd></div><div class="flex justify-between"><dt class="text-muted-foreground">Stock mínimo</dt><dd>"#)
+    content.text("${p.stock_minimo}")
+    content.raw_trusted(r#"</dd></div><div class="flex justify-between"><dt class="text-muted-foreground">Activo</dt><dd>"#)
+    content.text(if p.activo { "Sí" } else { "No" })
+    content.raw_trusted(r#"</dd></div></dl></div><div class="rounded-lg border bg-card p-4"><h2 class="font-semibold mb-2">Registrar movimiento</h2><form method="post" action="/productos/"#)
+    content.i64(p.id)
+    content.raw_trusted(r#"/movimiento" class="space-y-3"><div><label class="text-sm font-medium">Tipo</label><select name="tipo" class="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"><option value="entrada">Entrada</option><option value="salida">Salida</option><option value="ajuste">Ajuste</option></select></div><div><label class="text-sm font-medium">Cantidad</label><input type="number" name="cantidad" required class="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"/></div><div><label class="text-sm font-medium">Motivo</label><input type="text" name="motivo" class="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"/></div><button type="submit" class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">Registrar</button></form></div></div>"#)
+    if movimientos.len() > 0u64 {
+        content.raw_trusted(r#"<div class="rounded-lg border bg-card"><div class="p-4 border-b"><h2 class="font-semibold">Movimientos recientes</h2></div><div class="divide-y">"#)
+        for m in movimientos {
+            content.raw_trusted(r#"<div class="p-3 flex items-center justify-between text-sm"><div><span class="font-medium">"#)
+            content.text(m.tipo.clone())
+            content.raw_trusted(r#"</span> <span class="text-muted-foreground">"#)
+            content.i64(m.cantidad)
+            content.raw_trusted(r#"</span>"#)
+            if m.motivo != "" {
+                content.raw_trusted(r#" <span class="text-muted-foreground">— "#)
+                content.text(m.motivo.clone())
+                content.raw_trusted(r#""#)
+            }
+            content.raw_trusted(r#"</div><span class="text-xs text-muted-foreground">"#)
+            content.text(std.time.format_rfc3339(std.time.Timestamp { ns: m.created_at }))
+            content.raw_trusted(r#"</span></div>"#)
+        }
+        content.raw_trusted(r#"</div></div>"#)
+    }
+    content.raw_trusted(r#"</div>"#)
+    http.Response.html(200, web.layout(p.nombre.clone(), "productos", content.finish()))
+}
+
+fn handle_crear_producto(origin: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let form: ProductoForm = parse_producto_form(req) catch {
+        err => return http.Response.html(200, web.layout("Error", "nuevo", web.alert("error", "Datos inválidos"))),
+    }
+    let p = core.Producto {
+        id: 0i64,
+        sku: form.sku.clone(),
+        nombre: form.nombre.clone(),
+        categoria: form.categoria.clone(),
+        precio_compra: form.precio_compra,
+        precio_venta: form.precio_venta,
+        stock: form.stock,
+        stock_minimo: form.stock_minimo,
+        unidad: form.unidad.clone(),
+        activo: form.activo,
+    }
+    let p = core.normalizar_producto(p)
+    try { core.validar_producto(p)? } catch {
+        _ => return http.Response.html(200, web.layout("Error", "nuevo", web.alert("error", "Datos inválidos"))),
+    }
+    let id: i64 = db.insertar_producto(p) catch {
+        _ => return http.Response.html(200, web.layout("Error", "nuevo", web.alert("error", "Error al guardar"))),
+    }
+    http.Response { status: 303, content_type: "", headers: "Location: /productos/${id}\r\n", body: http.Body.Empty }
+}
+
+fn handle_actualizar_producto(origin: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let id: i64 = parse_id(req) catch {
+        _ => return http.Response.error_json(400, "bad_request", "id inválido"),
+    }
+    let .Some(actual) = db.obtener_producto(id) catch {
+        _ => return http.Response.error_json(500, "error", "error de base de datos"),
+    } else {
+        return http.Response.error_json(404, "not_found", "producto no encontrado")
+    }
+    let form: ProductoForm = parse_producto_form(req) catch {
+        _ => return http.Response.html(200, web.layout("Error", "nuevo", web.alert("error", "Datos inválidos"))),
+    }
+    let p = core.Producto {
+        id: actual.id,
+        sku: form.sku.clone(),
+        nombre: form.nombre.clone(),
+        categoria: form.categoria.clone(),
+        precio_compra: form.precio_compra,
+        precio_venta: form.precio_venta,
+        stock: form.stock,
+        stock_minimo: form.stock_minimo,
+        unidad: form.unidad.clone(),
+        activo: form.activo,
+    }
+    let p = core.normalizar_producto(p)
+    try { core.validar_producto(p)? } catch {
+        _ => return http.Response.html(200, web.layout("Error", "nuevo", web.alert("error", "Datos inválidos"))),
+    }
+    let _ = db.actualizar_producto(p) catch {
+        _ => return http.Response.html(200, web.layout("Error", "nuevo", web.alert("error", "Error al guardar"))),
+    }
+    http.Response { status: 303, content_type: "", headers: "Location: /productos/${id}\r\n", body: http.Body.Empty }
+}
+
+fn handle_eliminar_producto(origin: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let id: i64 = parse_id(req) catch {
+        _ => return http.Response.error_json(400, "bad_request", "id inválido"),
+    }
+    let _ = db.eliminar_producto(id) catch {
+        _ => return http.Response.error_json(500, "error", "error de base de datos"),
+    }
+    http.Response { status: 303, content_type: "", headers: "Location: /productos\r\n", body: http.Body.Empty }
+}
+
+fn handle_movimiento(origin: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let id: i64 = parse_id(req) catch {
+        _ => return http.Response.error_json(400, "bad_request", "id inválido"),
+    }
+    let .Some(p) = db.obtener_producto(id) catch {
+        _ => return http.Response.error_json(500, "error", "error de base de datos"),
+    } else {
+        return http.Response.error_json(404, "not_found", "producto no encontrado")
+    }
+    let raw: str = std.bytes.to_str(req.body_bytes()) ?? ""
+    let pairs: Vec<(str, str)> = http.parse_query_pairs(raw) ?? []
+    let tipo: str = "entrada"
+    let cantidad: i64 = 0i64
+    let motivo: str = ""
+    for pair in pairs {
+        if pair.0 == "tipo" { tipo = pair.1.clone() }
+        else if pair.0 == "cantidad" { cantidad = std.num.parse_i64(pair.1) ?? 0i64 }
+        else if pair.0 == "motivo" { motivo = pair.1.clone() }
+    }
+    try { core.validar_movimiento(tipo, cantidad)? } catch {
+        _ => return http.Response.html(200, web.layout("Error", "productos", web.alert("error", "Movimiento inválido"))),
+    }
+    let delta: i64 = if tipo == "entrada" { cantidad } else if tipo == "salida" { -cantidad } else { cantidad }
+    let nuevo_stock: i64 = p.stock + delta
+    if nuevo_stock < 0i64 {
+        return http.Response.html(200, web.layout("Error", "productos", web.alert("error", "Stock insuficiente")))
+    }
+    let _ = db.ajustar_stock(id, delta) catch {
+        _ => return http.Response.error_json(500, "error", "error de base de datos"),
+    }
+    let _ = db.registrar_movimiento(id, tipo, cantidad, motivo) catch {
+        _ => return http.Response.error_json(500, "error", "error de base de datos"),
+    }
+    http.Response { status: 303, content_type: "", headers: "Location: /productos/${id}\r\n", body: http.Body.Empty }
+}
+
+fn page_importar(origin: str, mensaje: str) -> http.Response {
+    let content = html.Buffer.with_capacity(2048)
+    if mensaje != "" {
+        content.html(web.alert("success", mensaje))
+    }
+    content.raw_trusted(r#"<div class="rounded-lg border bg-card p-6"><h2 class="text-lg font-semibold mb-4">Importar productos desde CSV</h2><p class="text-sm text-muted-foreground mb-4">El CSV debe tener encabezados: sku, nombre, categoria, precio_compra, precio_venta, stock, stock_minimo, unidad, activo</p><form method="post" action="/importar" enctype="multipart/form-data" class="space-y-4"><div><label class="text-sm font-medium">Archivo CSV</label><input type="file" name="archivo" accept=".csv" required class="mt-1 block w-full text-sm text-muted-foreground file:mr-4 file:rounded-md file:border-0 file:bg-primary file:px-4 file:py-2 file:text-sm file:font-medium file:text-primary-foreground hover:file:bg-primary/90"/></div><button type="submit" class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">Importar</button></form></div>"#)
+    let header: html.Html = web.card_header("Importar CSV", "Carga masiva de productos")
+    let card: html.Html = web.card(content.finish())
+    let page = html.Buffer.with_capacity(2048)
+    page.html(header)
+    page.html(card)
+    http.Response.html(200, web.layout("Importar - GrowBot", "importar", page.finish()))
+}
+
+fn handle_importar(origin: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let raw: [u8] = req.body_bytes()
+    let data: str = std.bytes.to_str(raw) ?? ""
+    let boundary: str = find_boundary(req.header("content-type") ?? "")
+    let csv_data: [u8] = extract_csv_data(raw, boundary)
+    let resultado: importer.Resultado = importer.parsear_csv(csv_data) catch {
+        _ => return page_importar(origin, "Error al parsear CSV"),
+    }
+    let insertados: i64 = 0i64
+    for p in resultado.productos {
+        let _ = db.insertar_producto(p) catch {
+            _ => 0i64,
+        }
+        insertados += 1i64
+    }
+    let msg: str = "Importados ${insertados} productos. Errores: ${resultado.errores.len()}"
+    page_importar(origin, msg)
+}
+
+fn page_categorias(origin: str, mensaje: str) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let categorias: Vec<core.Categoria> = db.listar_categorias() catch {
+        _ => [],
+    }
+    let rows: Vec<html.Html> = []
+    for c in categorias {
+        let row = html.Buffer.with_capacity(512)
+        row.html(web.td({
+            let b = html.Buffer.with_capacity(128)
+            b.text(c.nombre.clone())
+            b.finish()
+        }))
+        row.html(web.td({
+            let b = html.Buffer.with_capacity(256)
+            b.text(c.descripcion.clone())
+            b.finish()
+        }))
+        rows.push(row.finish())
+    }
+    let headers: [str] = ["Nombre", "Descripción"]
+    let tabla: html.Html = web.table(headers, rows)
+    let form = html.Buffer.with_capacity(1024)
+    form.raw_trusted(r#"<form method="post" action="/categorias" class="flex gap-2 mb-4"><input type="text" name="nombre" placeholder="Nombre" required class="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm"/><input type="text" name="descripcion" placeholder="Descripción" class="flex h-10 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"/><button type="submit" class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2">Agregar</button></form>"#)
+    let content = html.Buffer.with_capacity(2048)
+    content.html(form.finish())
+    content.html(tabla)
+    let header: html.Html = web.card_header("Categorías", "Gestión de categorías")
+    let card: html.Html = web.card(web.card_content(content.finish()))
+    let page = html.Buffer.with_capacity(2048)
+    page.html(header)
+    page.html(card)
+    http.Response.html(200, web.layout("Categorías - GrowBot", "categorias", page.finish()))
+}
+
+fn handle_crear_categoria(origin: str, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let raw: str = std.bytes.to_str(req.body_bytes()) ?? ""
+    let pairs: Vec<(str, str)> = http.parse_query_pairs(raw) ?? []
+    let nombre: str = ""
+    let descripcion: str = ""
+    for pair in pairs {
+        if pair.0 == "nombre" { nombre = pair.1.clone() }
+        else if pair.0 == "descripcion" { descripcion = pair.1.clone() }
+    }
+    if nombre != "" {
+        let _ = db.insertar_categoria(nombre, descripcion) catch {
+            _ => 0i64,
+        }
+    }
+    http.Response { status: 303, content_type: "", headers: "Location: /categorias\r\n", body: http.Body.Empty }
+}
+
+fn page_movimientos(origin: str) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let movimientos: Vec<core.MovimientoStock> = db.listar_movimientos(0i64, 100) catch {
+        _ => [],
+    }
+    let productos: Vec<core.Producto> = db.listar_productos("", "", "") catch {
+        _ => [],
+    }
+    let product_map: std.Map<i64, str> = std.Map.new<i64, str>()
+    for p in productos {
+        product_map.insert(p.id, p.nombre.clone())
+    }
+    let rows: Vec<html.Html> = []
+    for m in movimientos {
+        let nombre: str = product_map.get(m.producto_id) ?? "Desconocido"
+        let row = html.Buffer.with_capacity(512)
+        row.html(web.td({
+            let b = html.Buffer.with_capacity(128)
+            b.text(nombre)
+            b.finish()
+        }))
+        row.html(web.td({
+            let b = html.Buffer.with_capacity(64)
+            b.text(m.tipo.clone())
+            b.finish()
+        }))
+        row.html(web.td({
+            let b = html.Buffer.with_capacity(64)
+            b.i64(m.cantidad)
+            b.finish()
+        }))
+        row.html(web.td({
+            let b = html.Buffer.with_capacity(256)
+            b.text(m.motivo.clone())
+            b.finish()
+        }))
+        row.html(web.td({
+            let b = html.Buffer.with_capacity(128)
+            b.text(std.time.format_rfc3339(std.time.Timestamp { ns: m.created_at }))
+            b.finish()
+        }))
+        rows.push(row.finish())
+    }
+    let headers: [str] = ["Producto", "Tipo", "Cantidad", "Motivo", "Fecha"]
+    let tabla: html.Html = web.table(headers, rows)
+    let header: html.Html = web.card_header("Movimientos", "Historial de movimientos de stock")
+    let card: html.Html = web.card(web.card_content(tabla))
+    let page = html.Buffer.with_capacity(2048)
+    page.html(header)
+    page.html(card)
+    http.Response.html(200, web.layout("Movimientos - GrowBot", "movimientos", page.finish()))
+}
+
+fn api_productos(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let q: str = ""
+    let categoria: str = ""
+    let estado: str = ""
+    let raw_q: str = std.bytes.to_str(req.query()) ?? ""
+    let pairs: Vec<(str, str)> = http.parse_query_pairs(raw_q) ?? []
+    for p in pairs {
+        if p.0 == "q" { q = p.1.clone() }
+        else if p.0 == "categoria" { categoria = p.1.clone() }
+        else if p.0 == "estado" { estado = p.1.clone() }
+    }
+    let productos: Vec<core.Producto> = db.listar_productos(q, categoria, estado) catch {
+        _ => [],
+    }
+    let b = std.text.Builder.with_capacity(8192)
+    b.push_ascii('[')
+    let first: bool = true
+    for p in productos {
+        if !first { b.push_ascii(',') }
+        first = false
+        let estado_str: str = core.estado_stock(p)
+        let act: str = if p.activo { "true" } else { "false" }
+        b.push_str("{\"id\":")
+        b.push_i64(p.id)
+        b.push_str(",\"sku\":\"")
+        b.push_str(p.sku.clone())
+        b.push_str("\",\"nombre\":\"")
+        b.push_str(p.nombre.clone())
+        b.push_str("\",\"categoria\":\"")
+        b.push_str(p.categoria.clone())
+        b.push_str("\",\"precio_compra\":")
+        b.push_str(std.text.show(p.precio_compra))
+        b.push_str(",\"precio_venta\":")
+        b.push_str(std.text.show(p.precio_venta))
+        b.push_str(",\"stock\":")
+        b.push_i64(p.stock)
+        b.push_str(",\"stock_minimo\":")
+        b.push_i64(p.stock_minimo)
+        b.push_str(",\"unidad\":\"")
+        b.push_str(p.unidad.clone())
+        b.push_str("\",\"activo\":")
+        b.push_str(act)
+        b.push_str(",\"estado\":\"")
+        b.push_str(estado_str)
+        b.push_str("\"}")
+    }
+    b.push_ascii(']')
+    let json: str = b.finish()
+    http.Response { status: 200, content_type: "application/json", headers: "", body: http.Body.Text(json) }
+}
+
+fn api_categorias() -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let categorias: Vec<core.Categoria> = db.listar_categorias() catch {
+        _ => [],
+    }
+    let b = std.text.Builder.with_capacity(4096)
+    b.push_ascii('[')
+    let first: bool = true
+    for c in categorias {
+        if !first { b.push_ascii(',') }
+        first = false
+        b.push_str("{\"id\":")
+        b.push_i64(c.id)
+        b.push_str(",\"nombre\":\"")
+        b.push_str(c.nombre.clone())
+        b.push_str("\",\"descripcion\":\"")
+        b.push_str(c.descripcion.clone())
+        b.push_str("\"}")
+    }
+    b.push_ascii(']')
+    let json: str = b.finish()
+    http.Response { status: 200, content_type: "application/json", headers: "", body: http.Body.Text(json) }
+}
+
+fn api_movimientos(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let producto_id: i64 = 0i64
+    let raw_q: str = std.bytes.to_str(req.query()) ?? ""
+    let pairs: Vec<(str, str)> = http.parse_query_pairs(raw_q) ?? []
+    for p in pairs {
+        if p.0 == "producto_id" { producto_id = std.num.parse_i64(p.1) ?? 0i64 }
+    }
+    let movimientos: Vec<core.MovimientoStock> = db.listar_movimientos(producto_id, 100) catch {
+        _ => [],
+    }
+    let b = std.text.Builder.with_capacity(8192)
+    b.push_ascii('[')
+    let first: bool = true
+    for m in movimientos {
+        if !first { b.push_ascii(',') }
+        first = false
+        b.push_str("{\"id\":")
+        b.push_i64(m.id)
+        b.push_str(",\"producto_id\":")
+        b.push_i64(m.producto_id)
+        b.push_str(",\"tipo\":\"")
+        b.push_str(m.tipo.clone())
+        b.push_str("\",\"cantidad\":")
+        b.push_i64(m.cantidad)
+        b.push_str(",\"motivo\":\"")
+        b.push_str(m.motivo.clone())
+        b.push_str("\",\"created_at\":")
+        b.push_i64(m.created_at)
+        b.push_str("}")
+    }
+    b.push_ascii(']')
+    let json: str = b.finish()
+    http.Response { status: 200, content_type: "application/json", headers: "", body: http.Body.Text(json) }
+}
+
+struct ProductoForm {
+    sku: str,
+    nombre: str,
+    categoria: str,
+    precio_compra: f64,
+    precio_venta: f64,
+    stock: i64,
+    stock_minimo: i64,
+    unidad: str,
+    activo: bool,
+}
+
+fn parse_producto_form(req: http.Request) -> ProductoForm fails { http.Answered } {
+    let raw: str = std.bytes.to_str(req.body_bytes()) ?? ""
+    let pairs: Vec<(str, str)> = http.parse_query_pairs(raw) ?? []
+    let sku: str = ""
+    let nombre: str = ""
+    let categoria: str = ""
+    let precio_compra: f64 = 0.0
+    let precio_venta: f64 = 0.0
+    let stock: i64 = 0i64
+    let stock_minimo: i64 = 0i64
+    let unidad: str = "u"
+    let activo: bool = true
+    for pair in pairs {
+        if pair.0 == "sku" { sku = pair.1.clone() }
+        else if pair.0 == "nombre" { nombre = pair.1.clone() }
+        else if pair.0 == "categoria" { categoria = pair.1.clone() }
+        else if pair.0 == "precio_compra" { precio_compra = std.num.parse_f64(pair.1) ?? 0.0 }
+        else if pair.0 == "precio_venta" { precio_venta = std.num.parse_f64(pair.1) ?? 0.0 }
+        else if pair.0 == "stock" { stock = std.num.parse_i64(pair.1) ?? 0i64 }
+        else if pair.0 == "stock_minimo" { stock_minimo = std.num.parse_i64(pair.1) ?? 0i64 }
+        else if pair.0 == "unidad" { unidad = pair.1.clone() }
+        else if pair.0 == "activo" { activo = pair.1 == "true" || pair.1 == "1" }
+    }
+    ProductoForm { sku, nombre, categoria, precio_compra, precio_venta, stock, stock_minimo, unidad, activo }
+}
+
+fn parse_id(req: http.Request) -> i64 fails { http.Answered } {
+    let .Some(val) = req.param(0u64) else {
+        fail http.Answered { answer: http.Response.error_json(400, "bad_request", "id inválido") }
+    }
+    std.num.parse_i64(val) catch {
+        _ => fail http.Answered { answer: http.Response.error_json(400, "bad_request", "id inválido") },
+    }
+}
+
+fn find_boundary(content_type: str) -> str {
+    let parts: Vec<str> = std.text.split(content_type, ";")
+    for p in parts {
+        let trimmed: str = std.text.trim(p)
+        if trimmed.starts_with("boundary=") {
+            return trimmed[9..].clone()
+        }
+    }
+    ""
+}
+
+fn extract_csv_data(raw: [u8], boundary: str) -> [u8] {
+    if boundary == "" { return raw }
+    let marker: str = "--${boundary}"
+    let marker_bytes: [u8] = marker
+    let part_start: u64 = find_subslice(raw, marker_bytes) + marker.len
+    let end_marker: str = "--${boundary}--"
+    let end_marker_bytes: [u8] = end_marker
+    let end: u64 = find_subslice(raw[part_start..], end_marker_bytes) + part_start
+    let part: [u8] = raw[part_start..end]
+    let sep: [u8] = "\r\n\r\n"
+    let sep_pos: u64 = find_subslice(part, sep)
+    if sep_pos == part.len {
+        return b""
+    }
+    part[sep_pos + 4u64..]
+}
+
+fn find_subslice(haystack: [u8], needle: [u8]) -> u64 {
+    if needle.len == 0u64 { return 0u64 }
+    let i: u64 = 0u64
+    while i + needle.len <= haystack.len {
+        let found: bool = true
+        let j: u64 = 0u64
+        while j < needle.len {
+            if haystack[i + j] != needle[j] { found = false; break }
+            j += 1u64
+        }
+        if found { return i }
+        i += 1u64
+    }
+    haystack.len
+}

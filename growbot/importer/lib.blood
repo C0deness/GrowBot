@@ -1,0 +1,92 @@
+namespace importer
+
+pub struct FilaError {
+    pub fila: u64,
+    pub mensaje: str,
+}
+
+pub struct Resultado {
+    pub productos: Vec<core.Producto>,
+    pub errores: Vec<FilaError>,
+}
+
+pub fn parsear_csv(data: [u8]) -> Resultado fails { csv.Error } {
+    let productos: Vec<core.Producto> = []
+    let errores: Vec<FilaError> = []
+    let opts: csv.Options = csv.Options.rfc4180()
+    let encabezados: Vec<str> = []
+    let leidos: bool = false
+    csv.for_each_record(data, opts, |row: csv.Row, rec: csv.OwnedRecord| {
+        let n: u64 = rec.len()
+        if !leidos {
+            let i: u64 = 0u64
+            while i < n {
+                let f: [u8] = rec.field(i)
+                encabezados.push(std.bytes.to_str(f) ?? "")
+                i += 1u64
+            }
+            leidos = true
+        } else {
+            match parsear_fila(row.line, rec, encabezados.view_of()) {
+                .Some(p) => productos.push(p),
+                .None => errores.push(FilaError { fila: row.line, mensaje: "fila inválida" }),
+            }
+        }
+    })?
+    Resultado { productos, errores }
+}
+
+priv fn parsear_fila(linea: u64, rec: csv.OwnedRecord, encabezados: [str]) -> Option<core.Producto> {
+    let sku: str = ""
+    let nombre: str = ""
+    let categoria: str = ""
+    let precio_compra: f64 = 0.0
+    let precio_venta: f64 = 0.0
+    let stock: i64 = 0i64
+    let stock_minimo: i64 = 0i64
+    let unidad: str = "u"
+    let activo: bool = true
+    let i: u64 = 0u64
+    while i < rec.len() {
+        let fname: str = if i < encabezados.len() { encabezados[i] } else { "" }
+        let fname_l: str = std.text.lower(fname)
+        let val: str = std.bytes.to_str(rec.field(i)) ?? ""
+        if fname_l == "sku" { sku = std.text.trim(val).clone() }
+        else if fname_l == "nombre" { nombre = std.text.trim(val).clone() }
+        else if fname_l == "categoria" { categoria = std.text.trim(val).clone() }
+        else if fname_l == "precio_compra" || fname_l == "precio compra" || fname_l == "costo" {
+            precio_compra = std.num.parse_f64(std.text.trim(val)) ?? 0.0
+        }
+        else if fname_l == "precio_venta" || fname_l == "precio venta" || fname_l == "precio" {
+            precio_venta = std.num.parse_f64(std.text.trim(val)) ?? 0.0
+        }
+        else if fname_l == "stock" || fname_l == "cantidad" {
+            stock = std.num.parse_i64(std.text.trim(val)) ?? 0i64
+        }
+        else if fname_l == "stock_minimo" || fname_l == "stock minimo" || fname_l == "minimo" {
+            stock_minimo = std.num.parse_i64(std.text.trim(val)) ?? 0i64
+        }
+        else if fname_l == "unidad" { unidad = std.text.trim(val).clone() }
+        else if fname_l == "activo" {
+            let v: str = std.text.lower(val)
+            activo = !(v == "0" || v == "false" || v == "no" || v == "inactivo")
+        }
+        i += 1u64
+    }
+    if sku == "" || nombre == "" { return .None }
+    let p = core.Producto {
+        id: 0i64,
+        sku: sku.clone(),
+        nombre: nombre.clone(),
+        categoria: categoria.clone(),
+        precio_compra,
+        precio_venta,
+        stock,
+        stock_minimo,
+        unidad: unidad.clone(),
+        activo,
+    }
+    match core.normalizar_producto(p) {
+        _ => .Some(p),
+    }
+}

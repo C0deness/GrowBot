@@ -1,0 +1,103 @@
+namespace core
+
+@derive(Eq, Show, sql.Table)
+@sql.Table(name: "productos")
+pub struct Producto {
+    pub id: i64,
+    @sql.Table(unique: true) pub sku: str,
+    pub nombre: str,
+    pub categoria: str,
+    pub precio_compra: f64,
+    pub precio_venta: f64,
+    pub stock: i64,
+    pub stock_minimo: i64,
+    pub unidad: str,
+    pub activo: bool,
+}
+
+@derive(Eq, Show, sql.Table)
+@sql.Table(name: "categorias")
+pub struct Categoria {
+    pub id: i64,
+    @sql.Table(unique: true) pub nombre: str,
+    pub descripcion: str,
+}
+
+@derive(Eq, Show, sql.Table)
+@sql.Table(name: "movimientos_stock")
+pub struct MovimientoStock {
+    pub id: i64,
+    pub producto_id: i64,
+    pub tipo: str,
+    pub cantidad: i64,
+    pub motivo: str,
+    pub created_at: i64,
+}
+
+pub enum Error {
+    SkuVacio
+    NombreVacio
+    PrecioNegativo
+    StockNegativo
+    StockMinimoNegativo
+    UnidadVacia
+    CategoriaVacia
+    CantidadInvalida
+    ProductoNoEncontrado
+}
+
+pub fn estado_stock(p: Producto) -> str {
+    if !p.activo { "inactivo" }
+    else if p.stock <= 0i64 { "agotado" }
+    else if p.stock <= p.stock_minimo { "bajo" }
+    else { "ok" }
+}
+
+pub fn validar_producto(p: Producto) fails { Error } {
+    if std.text.trim(p.sku) == "" { fail Error.SkuVacio }
+    if std.text.trim(p.nombre) == "" { fail Error.NombreVacio }
+    if p.precio_compra < 0.0 { fail Error.PrecioNegativo }
+    if p.precio_venta < 0.0 { fail Error.PrecioNegativo }
+    if p.stock < 0i64 { fail Error.StockNegativo }
+    if p.stock_minimo < 0i64 { fail Error.StockMinimoNegativo }
+    if std.text.trim(p.unidad) == "" { fail Error.UnidadVacia }
+    if std.text.trim(p.categoria) == "" { fail Error.CategoriaVacia }
+}
+
+pub fn normalizar_producto(p: Producto) -> Producto {
+    Producto {
+        id: p.id,
+        sku: std.text.trim(p.sku).clone(),
+        nombre: std.text.trim(p.nombre).clone(),
+        categoria: std.text.trim(p.categoria).clone(),
+        precio_compra: p.precio_compra,
+        precio_venta: p.precio_venta,
+        stock: p.stock,
+        stock_minimo: p.stock_minimo,
+        unidad: std.text.trim(p.unidad).clone(),
+        activo: p.activo,
+    }
+}
+
+pub fn validar_movimiento(tipo: str, cantidad: i64) fails { Error } {
+    if tipo == "entrada" {
+        if cantidad <= 0i64 { fail Error.CantidadInvalida }
+    } else if tipo == "salida" {
+        if cantidad >= 0i64 { fail Error.CantidadInvalida }
+    } else if tipo == "ajuste" {
+        if cantidad == 0i64 { fail Error.CantidadInvalida }
+    } else {
+        fail Error.CantidadInvalida
+    }
+}
+
+test "estado_stock_calc" {
+    let p = Producto { id: 1, sku: "A", nombre: "A", categoria: "C", precio_compra: 0.0, precio_venta: 0.0, stock: 0i64, stock_minimo: 0i64, unidad: "u", activo: true }
+    assert estado_stock(p) == "agotado"
+    p.stock = 5i64
+    assert estado_stock(p) == "ok"
+    p.stock_minimo = 10i64
+    assert estado_stock(p) == "bajo"
+    p.activo = false
+    assert estado_stock(p) == "inactivo"
+}

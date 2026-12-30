@@ -1,0 +1,285 @@
+namespace db
+
+pub fn open(path: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } {
+        init_and_seed()?
+    }
+}
+
+pub fn init_and_seed() needs { sql.Db } fails { sql.Error } {
+    init_schema()?
+    seed_if_empty()?
+}
+
+priv fn init_schema() needs { sql.Db } fails { sql.Error } {
+    let no_params: Vec<sql.Val> = []
+    let _ = sql.exec("CREATE TABLE IF NOT EXISTS categorias (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT NOT NULL UNIQUE, descripcion TEXT NOT NULL DEFAULT '')", no_params.view_of())?
+    let _ = sql.exec("CREATE TABLE IF NOT EXISTS productos (id INTEGER PRIMARY KEY AUTOINCREMENT, sku TEXT NOT NULL UNIQUE, nombre TEXT NOT NULL, categoria TEXT NOT NULL, precio_compra REAL NOT NULL DEFAULT 0, precio_venta REAL NOT NULL DEFAULT 0, stock INTEGER NOT NULL DEFAULT 0, stock_minimo INTEGER NOT NULL DEFAULT 0, unidad TEXT NOT NULL DEFAULT 'u', activo INTEGER NOT NULL DEFAULT 1)", no_params.view_of())?
+    let _ = sql.exec("CREATE TABLE IF NOT EXISTS movimientos_stock (id INTEGER PRIMARY KEY AUTOINCREMENT, producto_id INTEGER NOT NULL REFERENCES productos(id), tipo TEXT NOT NULL, cantidad INTEGER NOT NULL, motivo TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL)", no_params.view_of())?
+    let _ = sql.exec("CREATE INDEX IF NOT EXISTS idx_productos_categoria ON productos(categoria)", no_params.view_of())?
+    let _ = sql.exec("CREATE INDEX IF NOT EXISTS idx_productos_activo ON productos(activo)", no_params.view_of())?
+    let _ = sql.exec("CREATE INDEX IF NOT EXISTS idx_movimientos_producto ON movimientos_stock(producto_id)", no_params.view_of())?
+}
+
+priv fn seed_if_empty() needs { sql.Db } fails { sql.Error } {
+    let no_params: Vec<sql.Val> = []
+    let n: i64 = sql.scalar<i64>("SELECT count(*) FROM categorias", no_params.view_of())?
+    if n > 0i64 { return }
+    let cats: [(str, str)] = [
+        ("Semillas", "Semillas y plántulas"),
+        ("Sustratos", "Tierras y sustratos"),
+        ("Fertilizantes", "Fertilizantes y nutrientes"),
+        ("Herramientas", "Herramientas de jardinería"),
+        ("Iluminación", "Luces y balastos"),
+    ]
+    for c in move cats {
+        let _ = sql.exec("INSERT INTO categorias(nombre, descripcion) VALUES(?, ?)", [sql.text(c.0), sql.text(c.1)])?
+    }
+    let prods: [(str, str, str, f64, f64, i64, i64, str)] = [
+        ("SEM-001", "Tomate cherry", "Semillas", 1.50, 3.50, 120i64, 20i64, "u"),
+        ("SEM-002", "Albahaca", "Semillas", 1.20, 2.80, 80i64, 15i64, "u"),
+        ("SEM-003", "Lechuga", "Semillas", 1.00, 2.50, 60i64, 10i64, "u"),
+        ("SUS-001", "Sustrato universal 20L", "Sustratos", 4.50, 8.00, 35i64, 5i64, "bolsa"),
+        ("FER-001", "Fertilizante NPK 20-20-20 1L", "Fertilizantes", 6.00, 12.00, 18i64, 4i64, "botella"),
+        ("HER-001", "Tijeras de podar", "Herramientas", 8.00, 15.00, 12i64, 3i64, "u"),
+        ("ILU-001", "LED 600W full spectrum", "Iluminación", 120.00, 220.00, 5i64, 2i64, "u"),
+        ("ILU-002", "Balasto electrónico 1000W", "Iluminación", 45.00, 80.00, 7i64, 2i64, "u"),
+    ]
+    for p in move prods {
+        let _ = sql.exec("INSERT INTO productos(sku, nombre, categoria, precio_compra, precio_venta, stock, stock_minimo, unidad) VALUES(?, ?, ?, ?, ?, ?, ?, ?)", [sql.text(p.0), sql.text(p.1), sql.text(p.2), sql.real(p.3), sql.real(p.4), sql.int(p.5), sql.int(p.6), sql.text(p.7)])?
+    }
+}
+
+@derive(sql.Row)
+pub struct ProductoRow {
+    pub id: i64,
+    pub sku: str,
+    pub nombre: str,
+    pub categoria: str,
+    pub precio_compra: f64,
+    pub precio_venta: f64,
+    pub stock: i64,
+    pub stock_minimo: i64,
+    pub unidad: str,
+    pub activo: i64,
+}
+
+@derive(sql.Row)
+pub struct CategoriaRow {
+    pub id: i64,
+    pub nombre: str,
+    pub descripcion: str,
+}
+
+@derive(sql.Row)
+pub struct MovimientoRow {
+    pub id: i64,
+    pub producto_id: i64,
+    pub tipo: str,
+    pub cantidad: i64,
+    pub motivo: str,
+    pub created_at: i64,
+}
+
+pub fn to_producto(move r: ProductoRow) -> core.Producto {
+    core.Producto {
+        id: r.id,
+        sku: r.sku.clone(),
+        nombre: r.nombre.clone(),
+        categoria: r.categoria.clone(),
+        precio_compra: r.precio_compra,
+        precio_venta: r.precio_venta,
+        stock: r.stock,
+        stock_minimo: r.stock_minimo,
+        unidad: r.unidad.clone(),
+        activo: r.activo != 0i64,
+    }
+}
+
+pub fn listar_productos(q: str, categoria: str, estado: str) -> Vec<core.Producto>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let where_parts: Vec<str> = []
+    let params: Vec<sql.Val> = []
+    if q != "" {
+        where_parts.push("(sku LIKE ? OR nombre LIKE ?)")
+        let like: str = "%${q}%"
+        params.push(sql.text(like.clone()))
+        params.push(sql.text(like))
+    }
+    if categoria != "" {
+        where_parts.push("categoria = ?")
+        params.push(sql.text(categoria))
+    }
+    if estado == "agotado" {
+        where_parts.push("stock <= 0")
+    } else if estado == "bajo" {
+        where_parts.push("stock > 0 AND stock <= stock_minimo")
+    } else if estado == "inactivo" {
+        where_parts.push("activo = 0")
+    } else if estado == "ok" {
+        where_parts.push("activo = 1 AND stock > stock_minimo")
+    }
+    let where_sql: str = if where_parts.len() > 0u64 {
+        let w: str = " WHERE "
+        let i: u64 = 0u64
+        while i < where_parts.len() {
+            if i > 0u64 { std.text.push(mut w, " AND ") }
+            std.text.push(mut w, where_parts[i])
+            i += 1u64
+        }
+        w
+    } else { "" }
+    let sql_text: str = "SELECT id, sku, nombre, categoria, precio_compra, precio_venta, stock, stock_minimo, unidad, activo FROM productos${where_sql} ORDER BY nombre ASC"
+    let rows: Vec<ProductoRow> = sql.query_as(sql_text, params)?
+    let out: Vec<core.Producto> = Vec.with_capacity(rows.len())
+    for r in move rows {
+        out.push(to_producto(r))
+    }
+    out
+}
+
+pub fn obtener_producto(id: i64) -> Option<core.Producto>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let .Some(r) = sql"SELECT id, sku, nombre, categoria, precio_compra, precio_venta, stock, stock_minimo, unidad, activo FROM productos WHERE id = $id".query_opt<ProductoRow>()? else {
+        return .None
+    }
+    .Some(to_producto(r))
+}
+
+pub fn buscar_por_sku(sku: str) -> Option<core.Producto>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let .Some(r) = sql"SELECT id, sku, nombre, categoria, precio_compra, precio_venta, stock, stock_minimo, unidad, activo FROM productos WHERE sku = $sku".query_opt<ProductoRow>()? else {
+        return .None
+    }
+    .Some(to_producto(r))
+}
+
+pub fn insertar_producto(p: core.Producto) -> i64
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let activo_i: i64 = if p.activo { 1i64 } else { 0i64 }
+    let sku: str = p.sku.clone()
+    let nombre: str = p.nombre.clone()
+    let categoria: str = p.categoria.clone()
+    let precio_compra: f64 = p.precio_compra
+    let precio_venta: f64 = p.precio_venta
+    let stock: i64 = p.stock
+    let stock_minimo: i64 = p.stock_minimo
+    let unidad: str = p.unidad.clone()
+    let row: ProductoRow = sql"""
+        INSERT INTO productos(sku, nombre, categoria, precio_compra, precio_venta, stock, stock_minimo, unidad, activo)
+        VALUES($sku, $nombre, $categoria, $precio_compra, $precio_venta, $stock, $stock_minimo, $unidad, $activo_i)
+        RETURNING id, sku, nombre, categoria, precio_compra, precio_venta, stock, stock_minimo, unidad, activo
+    """.returning_one<ProductoRow>()?
+    row.id
+}
+
+pub fn actualizar_producto(p: core.Producto) -> i64
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let activo_i: i64 = if p.activo { 1i64 } else { 0i64 }
+    let id: i64 = p.id
+    let sku: str = p.sku.clone()
+    let nombre: str = p.nombre.clone()
+    let categoria: str = p.categoria.clone()
+    let precio_compra: f64 = p.precio_compra
+    let precio_venta: f64 = p.precio_venta
+    let stock: i64 = p.stock
+    let stock_minimo: i64 = p.stock_minimo
+    let unidad: str = p.unidad.clone()
+    sql"""
+        UPDATE productos SET sku = $sku, nombre = $nombre, categoria = $categoria,
+        precio_compra = $precio_compra, precio_venta = $precio_venta, stock = $stock,
+        stock_minimo = $stock_minimo, unidad = $unidad, activo = $activo_i
+        WHERE id = $id
+    """.exec()?
+}
+
+pub fn eliminar_producto(id: i64) -> i64
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    sql"DELETE FROM productos WHERE id = $id".exec()?
+}
+
+pub fn listar_categorias() -> Vec<core.Categoria>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let rows: Vec<CategoriaRow> = sql"SELECT id, nombre, descripcion FROM categorias ORDER BY nombre ASC".query_as<CategoriaRow>()?
+    let out: Vec<core.Categoria> = Vec.with_capacity(rows.len())
+    for r in move rows {
+        out.push(core.Categoria { id: r.id, nombre: r.nombre.clone(), descripcion: r.descripcion.clone() })
+    }
+    out
+}
+
+pub fn categorias_nombres() -> Vec<str>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let rows: Vec<CategoriaRow> = sql"SELECT id, nombre, descripcion FROM categorias ORDER BY nombre ASC".query_as<CategoriaRow>()?
+    let out: Vec<str> = Vec.with_capacity(rows.len())
+    for r in move rows {
+        out.push(r.nombre.clone())
+    }
+    out
+}
+
+pub fn insertar_categoria(nombre: str, descripcion: str) -> i64
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    sql.scalar<i64>("INSERT INTO categorias(nombre, descripcion) VALUES(?, ?) RETURNING id", [sql.text(nombre), sql.text(descripcion)])?
+}
+
+pub fn listar_movimientos(producto_id: i64, limite: i64) -> Vec<core.MovimientoStock>
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    let rows: Vec<MovimientoRow> = if producto_id > 0i64 {
+        sql"SELECT id, producto_id, tipo, cantidad, motivo, created_at FROM movimientos_stock WHERE producto_id = $producto_id ORDER BY created_at DESC, id DESC LIMIT $limite".query_as<MovimientoRow>()?
+    } else {
+        sql"SELECT id, producto_id, tipo, cantidad, motivo, created_at FROM movimientos_stock ORDER BY created_at DESC, id DESC LIMIT $limite".query_as<MovimientoRow>()?
+    }
+    let out: Vec<core.MovimientoStock> = Vec.with_capacity(rows.len())
+    for r in move rows {
+        out.push(core.MovimientoStock {
+            id: r.id,
+            producto_id: r.producto_id,
+            tipo: r.tipo.clone(),
+            cantidad: r.cantidad,
+            motivo: r.motivo.clone(),
+            created_at: r.created_at,
+        })
+    }
+    out
+}
+
+pub fn registrar_movimiento(producto_id: i64, tipo: str, cantidad: i64, motivo: str) -> i64
+    needs { sql.Db, std.sys.Clock }
+    fails { sql.Error }
+{
+    let now: i64 = std.time.wall_ns()
+    let row: MovimientoRow = sql"""
+        INSERT INTO movimientos_stock(producto_id, tipo, cantidad, motivo, created_at)
+        VALUES($producto_id, $tipo, $cantidad, $motivo, $now)
+        RETURNING id, producto_id, tipo, cantidad, motivo, created_at
+    """.returning_one<MovimientoRow>()?
+    row.id
+}
+
+pub fn ajustar_stock(producto_id: i64, delta: i64) -> i64
+    needs { sql.Db }
+    fails { sql.Error }
+{
+    sql"UPDATE productos SET stock = stock + $delta WHERE id = $producto_id".exec()?
+}

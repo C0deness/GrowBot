@@ -1,0 +1,195 @@
+namespace web
+
+pub fn layout(titulo: str, activo: str, body: html.Html) -> html.Html {
+    let b = html.Buffer.with_capacity(8192)
+    b.raw_trusted(r#"<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>"#)
+    b.text(titulo)
+    b.raw_trusted(r#"</title><script src="https://cdn.tailwindcss.com"></script><script>tailwind.config={theme:{extend:{colors:{border:"hsl(214.3 31.8% 91.4%)",input:"hsl(214.3 31.8% 91.4%)",ring:"hsl(222.2 84% 4.9%)",background:"hsl(0 0% 100%)",foreground:"hsl(222.2 84% 4.9%)",primary:{DEFAULT:"hsl(222.2 47.4% 11.2%)",foreground:"hsl(210 40% 98%)"},secondary:{DEFAULT:"hsl(210 40% 96.1%)",foreground:"hsl(222.2 47.4% 11.2%)"},destructive:{DEFAULT:"hsl(0 84.2% 60.2%)",foreground:"hsl(210 40% 98%)"},muted:{DEFAULT:"hsl(210 40% 96.1%)",foreground:"hsl(215.4 16.3% 46.9%)"},accent:{DEFAULT:"hsl(210 40% 96.1%)",foreground:"hsl(222.2 47.4% 11.2%)"},card:{DEFAULT:"hsl(0 0% 100%)",foreground:"hsl(222.2 84% 4.9%)"}}}}}</script><style>body{font-family:Inter,system-ui,sans-serif}</style></head><body class="bg-background text-foreground"><div class="flex min-h-screen"><aside class="w-64 border-r bg-card p-4"><div class="mb-6 text-xl font-semibold">GrowBot</div><nav class="space-y-1">"#)
+    nav_item(mut b, "/", "inicio", "Inicio", activo)
+    nav_item(mut b, "/productos", "productos", "Productos", activo)
+    nav_item(mut b, "/productos/nuevo", "nuevo", "Nuevo producto", activo)
+    nav_item(mut b, "/importar", "importar", "Importar CSV", activo)
+    nav_item(mut b, "/categorias", "categorias", "Categorías", activo)
+    nav_item(mut b, "/movimientos", "movimientos", "Movimientos", activo)
+    b.raw_trusted(r#"</nav></aside><main class="flex-1 p-6">"#)
+    b.html(body)
+    b.raw_trusted(r#"</main></div></body></html>"#)
+    b.finish()
+}
+
+priv fn nav_item(mut b: html.Buffer, href: str, key: str, label: str, activo: str) {
+    b.raw_trusted(r#"<a"#)
+    b.attr("href", href)
+    let cls: str = if activo == key {
+        "block rounded-md px-3 py-2 text-sm bg-accent"
+    } else {
+        "block rounded-md px-3 py-2 text-sm hover:bg-accent"
+    }
+    b.attr("class", cls)
+    b.raw_trusted(r#">"#)
+    b.text(label)
+    b.raw_trusted(r#"</a>"#)
+}
+
+pub fn card(inner: html.Html) -> html.Html {
+    let b = html.Buffer.with_capacity(2048)
+    b.raw_trusted(r#"<div class="rounded-lg border bg-card text-card-foreground shadow-sm">"#)
+    b.html(inner)
+    b.raw_trusted(r#"</div>"#)
+    b.finish()
+}
+
+pub fn card_header(titulo: str, subtitulo: str) -> html.Html {
+    let b = html.Buffer.with_capacity(1024)
+    b.raw_trusted(r#"<div class="flex flex-col space-y-1.5 p-6"><div class="text-2xl font-semibold leading-none tracking-tight">"#)
+    b.text(titulo)
+    b.raw_trusted(r#"</div>"#)
+    if subtitulo != "" {
+        b.raw_trusted(r#"<div class="text-sm text-muted-foreground">"#)
+        b.text(subtitulo)
+        b.raw_trusted(r#"</div>"#)
+    }
+    b.raw_trusted(r#"</div>"#)
+    b.finish()
+}
+
+pub fn card_content(inner: html.Html) -> html.Html {
+    let b = html.Buffer.with_capacity(1024)
+    b.raw_trusted(r#"<div class="p-6 pt-0">"#)
+    b.html(inner)
+    b.raw_trusted(r#"</div>"#)
+    b.finish()
+}
+
+pub fn button(texto: str, href: str, variant: str) -> html.Html {
+    let b = html.Buffer.with_capacity(512)
+    let cls: str = if variant == "default" { "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2" }
+    else if variant == "outline" { "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 border border-input bg-background hover:bg-accent hover:text-accent-foreground h-10 px-4 py-2" }
+    else if variant == "destructive" { "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-destructive text-destructive-foreground hover:bg-destructive/90 h-10 px-4 py-2" }
+    else { "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2" }
+    b.raw_trusted(r#"<a class=""#)
+    b.raw_trusted(cls)
+    b.raw_trusted(r#"""#)
+    b.attr("href", href)
+    b.raw_trusted(r#">"#)
+    b.text(texto)
+    b.raw_trusted(r#"</a>"#)
+    b.finish()
+}
+
+pub fn badge(texto: str, variant: str) -> html.Html {
+    let b = html.Buffer.with_capacity(256)
+    let cls: str = if variant == "default" { "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 border-transparent bg-primary text-primary-foreground hover:bg-primary/80" }
+    else if variant == "secondary" { "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/80" }
+    else if variant == "destructive" { "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/80" }
+    else if variant == "outline" { "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 text-foreground" }
+    else { "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 border-transparent bg-muted text-muted-foreground hover:bg-muted/80" }
+    b.raw_trusted(r#"<span class=""#)
+    b.raw_trusted(cls)
+    b.raw_trusted(r#"">"#)
+    b.text(texto)
+    b.raw_trusted(r#"</span>"#)
+    b.finish()
+}
+
+pub fn input(name: str, label: str, value: str, tipo: str, placeholder: str) -> html.Html {
+    let b = html.Buffer.with_capacity(1024)
+    b.raw_trusted(r#"<div class="space-y-2"><label class="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70" for=""#)
+    b.text(name)
+    b.raw_trusted(r#"">"#)
+    b.text(label)
+    b.raw_trusted(r#"</label><input id=""#)
+    b.text(name)
+    b.raw_trusted(r#"" name=""#)
+    b.text(name)
+    b.raw_trusted(r#"" type=""#)
+    b.text(tipo)
+    b.raw_trusted(r#"" class="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50""#)
+    b.attr("value", value)
+    b.attr("placeholder", placeholder)
+    b.raw_trusted(r#"/>"#)
+    b.raw_trusted(r#"</div>"#)
+    b.finish()
+}
+
+pub fn select(name: str, label: str, opciones: Vec<(str, str)>, seleccionado: str) -> html.Html {
+    let b = html.Buffer.with_capacity(2048)
+    b.raw_trusted(r#"<div class="space-y-2"><label class="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70" for=""#)
+    b.text(name)
+    b.raw_trusted(r#"">"#)
+    b.text(label)
+    b.raw_trusted(r#"</label><select id=""#)
+    b.text(name)
+    b.raw_trusted(r#"" name=""#)
+    b.text(name)
+    b.raw_trusted(r#"" class="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">"#)
+    for op in opciones {
+        b.raw_trusted(r#"<option"#)
+        b.attr("value", op.0)
+        if op.0 == seleccionado { b.raw_trusted(r#" selected"#) }
+        b.raw_trusted(r#">"#)
+        b.text(op.1)
+        b.raw_trusted(r#"</option>"#)
+    }
+    b.raw_trusted(r#"</select></div>"#)
+    b.finish()
+}
+
+pub fn table(headers: [str], rows: Vec<html.Html>) -> html.Html {
+    let b = html.Buffer.with_capacity(4096)
+    b.raw_trusted(r#"<div class="relative w-full overflow-auto"><table class="w-full caption-bottom text-sm"><thead><tr class="border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted">"#)
+    for h in headers {
+        b.raw_trusted(r#"<th class="h-12 px-4 text-left align-middle font-medium text-muted-foreground">"#)
+        b.text(h)
+        b.raw_trusted(r#"</th>"#)
+    }
+    b.raw_trusted(r#"</tr></thead><tbody class="[&_tr:last-child]:border-0">"#)
+    for r in rows {
+        b.raw_trusted(r#"<tr class="border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted">"#)
+        b.html(r)
+        b.raw_trusted(r#"</tr>"#)
+    }
+    b.raw_trusted(r#"</tbody></table></div>"#)
+    b.finish()
+}
+
+pub fn td(inner: html.Html) -> html.Html {
+    let b = html.Buffer.with_capacity(512)
+    b.raw_trusted(r#"<td class="p-4 align-middle">"#)
+    b.html(inner)
+    b.raw_trusted(r#"</td>"#)
+    b.finish()
+}
+
+pub fn badge_estado(estado: str) -> html.Html {
+    match estado {
+        "ok" => badge("OK", "default"),
+        "bajo" => badge("Bajo", "secondary"),
+        "agotado" => badge("Agotado", "destructive"),
+        "inactivo" => badge("Inactivo", "outline"),
+        _ => badge(estado, "outline"),
+    }
+}
+
+pub fn form_accion(action: str, inner: html.Html) -> html.Html {
+    let b = html.Buffer.with_capacity(2048)
+    b.raw_trusted(r#"<form method="post""#)
+    b.attr("action", action)
+    b.raw_trusted(r#" class="space-y-4">"#)
+    b.html(inner)
+    b.raw_trusted(r#"</form>"#)
+    b.finish()
+}
+
+pub fn alert(tipo: str, mensaje: str) -> html.Html {
+    let b = html.Buffer.with_capacity(512)
+    let cls: str = if tipo == "error" { "rounded-md border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive" }
+    else if tipo == "success" { "rounded-md border border-green-500/50 bg-green-500/10 p-4 text-sm text-green-700" }
+    else { "rounded-md border bg-muted p-4 text-sm" }
+    b.raw_trusted(r#"<div class=""#)
+    b.raw_trusted(cls)
+    b.raw_trusted(r#"">"#)
+    b.text(mensaje)
+    b.raw_trusted(r#"</div>"#)
+    b.finish()
+}
